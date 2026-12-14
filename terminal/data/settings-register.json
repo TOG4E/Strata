@@ -68055,6 +68055,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_RDNA23_COLD_MAX",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_engine.cu",
+     "line": 1474,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "3",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:634"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "q4lite",
+   "note": "q4lite, under STRATA_RDNA23=1: max hits per RAM expert during staged prompt chunks (N < 128) routed to the exact CPU pool instead of VRAM staging (default 3; 0 disables); docs/AMD_HIP.md",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_RDNA23_CPU_MOE",
    "backends": [
     "cuda-hip"
@@ -68835,6 +68870,41 @@
    "status": "opt-in",
    "owner": "q4lite",
    "note": "q4lite, under STRATA_RDNA23=1 with the drafter: draft length 1..8 (default --spec, 3 for --spec 2 when experts live in RAM); docs/AMD_HIP.md",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_RDNA23_SPIN_US",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/q4lite/q4_moe_cpu_rdna23.cpp",
+     "line": 103,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:625"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "q4lite",
+   "note": "q4lite, under STRATA_RDNA23=1: microseconds the AVX-512 CPU expert pool workers spin before parking (default 200, or 1000 on the Zen 5 9800X3D build; 0..50000); docs/AMD_HIP.md",
    "retire_after": "",
    "retired_in": ""
   },

@@ -22,5 +22,7 @@ void r23_avx512_dot_rows(int code, const uint8_t* wbase, int r0, int r1, int nsb
                          const uint8_t* e8p, float* out_base, int out_stride, int out_row_base);
 // act[I] = FWHT-128(act) in place (I % 128 == 0), then its transposed layout into act_t (64-byte aligned)
 void r23_avx512_fwht128_transpose(float* act, int I, float* act_t);
+// act[i] /= fp16(s_xd_fp16[2*i..2*i+1]), then FWHT-128 in place and transposed layout into act_t (I % 128 == 0, 0-ULP bit-exact)
+void r23_avx512_scale_fwht128_transpose(float* act, const uint8_t* s_xd_fp16, int I, float* act_t);
 
 }  // namespace strata::q4lite::cpu
