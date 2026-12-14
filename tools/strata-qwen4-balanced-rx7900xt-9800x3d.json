@@ -1,0 +1,26 @@
+{
+  "model_name": "qwen4-35b-a3b-balanced",
+  "arch": "qwen4exp_q4_lite",
+  "backend": "hip",
+  "exe": "build-q4lite-rx7900xt-9800x3d/strata-q4-lite",
+  "args": [
+    "--model", "/path/to/Qwen4-35B-A3B-Balanced.strata",
+    "--ple-gguf", "/path/to/Qwen4-35B-A3B-PLE-Q4.gguf",
+    "--mtp", "/path/to/Qwen4-35B-A3B-MTP.strata",
+    "--kv", "int8",
+    "--max-context", "65536",
+    "--kv-init-cells", "8192",
+    "--chunk", "1024",
+    "--spec", "3",
+    "--ple-io", "auto",
+    "--ram-reserve-mib", "2048",
+    "--usage-profile", "auto",
+    "--parallel", "1"
+  ],
+  "env": {
+    "STRATA_RDNA23": "1",
+    "STRATA_RDNA23_EXACT": "1",
+    "STRATA_RDNA23_THREADS": "8",
+    "STRATA_RDNA23_SPIN_US": "1000"
+  }
+}

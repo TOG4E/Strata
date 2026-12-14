@@ -1442,7 +1442,11 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                     cudaEventRecord(I.ev_rdna_cpu, st);
                     // Launch VRAM experts concurrently on st (skipping host experts via d_vram_slab_ptrs)
                     moe_routed_rdna23(*m_, I.moe, grp_min, il, N, I.ridx, I.xr, I.gu, I.act, I.ye, st, m_->d_vram_slab_ptrs, false, false, false);
-                    while (cudaEventQuery(I.ev_rdna_cpu) == cudaErrorNotReady) {}
+                    while (cudaEventQuery(I.ev_rdna_cpu) == cudaErrorNotReady) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+                        __builtin_ia32_pause();
+#endif
+                    }
                     const int n_missed = I.cpu_pool.run_layer(I.h_cpu_slabs.data() + lb, c.n_exp, I.h_cpu_ridx, N, c.top_k, D, c.I_moe,
                                                               I.h_cpu_xr, I.h_cpu_ye, I.h_cpu_missed_pairs.data(), nullptr, 0.0f, false);
                     if (n_missed > 0) {
@@ -1467,6 +1471,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                         if (eid >= 0 && eid < c.n_exp) ++exp_cnt_h[eid];
                     }
                     int vram_hits = 0, cold_cpu_cnt = 0;
+                    static const int cold_cpu_max = std::max(0, env_int("STRATA_RDNA23_COLD_MAX", 3));
                     std::vector<int> stage_list;
                     stage_list.reserve(c.n_exp);
                     if (static_cast<int>(I.h_cpu_mask.size()) < c.n_exp) I.h_cpu_mask.resize(c.n_exp);
@@ -1476,7 +1481,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                         if (m_->rdna23_vram_slabs[lb + eid]) {
                             ++vram_hits;
                         } else if (m_->rdna23_host_slabs[lb + eid]) {
-                            if (cpu_ok_exact && I.cpu_moe_ready && N < 128 && exp_cnt_h[eid] <= 3) {
+                            if (cpu_ok_exact && I.cpu_moe_ready && N < 128 && exp_cnt_h[eid] <= cold_cpu_max) {
                                 I.h_cpu_mask[eid] = 1;
                                 ++cold_cpu_cnt;
                             } else {
@@ -1574,7 +1579,11 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                     }
 
                     if (cold_cpu_cnt > 0) {
-                        while (cudaEventQuery(I.ev_rdna_cpu) == cudaErrorNotReady) {}
+                        while (cudaEventQuery(I.ev_rdna_cpu) == cudaErrorNotReady) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+                            __builtin_ia32_pause();
+#endif
+                        }
                         const int n_missed = I.cpu_pool.run_layer(I.h_cpu_slabs.data() + lb, c.n_exp, I.h_cpu_ridx, N, c.top_k, D, c.I_moe,
                                                                   I.h_cpu_xr, I.h_cpu_ye, I.h_cpu_missed_pairs.data(), I.h_cpu_mask.data(), 0.0f, false);
                         copy_cpu_ye_coalesced(n_missed, st);

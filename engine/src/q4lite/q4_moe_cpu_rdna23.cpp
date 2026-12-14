@@ -99,14 +99,27 @@ inline void cpu_pause() {
 }
 
 #if Q4_RDNA23_USE_AVX512
-// act_tmp[i] = swiglu(gate_i, up_i) / S_xd[i] in this file's baseline arithmetic (q4_moe_cpu.cpp's expert_act does the same), then the AVX-512
-// FWHT-128 and the transposed layout the down rows read
+int detect_spin_us() {
+    if (const char* e = std::getenv("STRATA_RDNA23_SPIN_US"); e && e[0]) {
+        const int v = std::atoi(e);
+        if (v >= 0) return std::min(v, 50000);
+    }
+#if defined(Q4LITE_ZEN5_9800X3D)
+    // Ryzen 7 9800X3D (single CCD, 8 physical cores): keep workers hot across consecutive
+    // 300-600 us GPU layers during decode/verify without futex park/wake jitter.
+    return 1000;
+#else
+    return 200;
+#endif
+}
+
+// act_tmp[i] = swiglu(gate_i, up_i) in baseline arithmetic, then AVX-512 F16C / S_xd[i],
+// FWHT-128 and the transposed layout the down rows read (0-ULP bit-exact).
 void expert_act_avx512(const ExpertSlab& e, int I, const float* gu, float lim, bool post_silu, float* act_tmp, float* act_t) {
     for (int i = 0; i < I; ++i) {
-        const uint16_t h = static_cast<uint16_t>(e.body[2 * i] | (e.body[2 * i + 1] << 8));
-        act_tmp[i] = q4_swiglu(gu[i], gu[I + i], lim, post_silu ? 1 : 0) / half_to_float(h);
+        act_tmp[i] = q4_swiglu(gu[i], gu[I + i], lim, post_silu ? 1 : 0);
     }
-    r23_avx512_fwht128_transpose(act_tmp, I, act_t);
+    r23_avx512_scale_fwht128_transpose(act_tmp, e.body, I, act_t);
 }
 #endif
 
@@ -292,17 +305,26 @@ struct Rdna23CpuMoePool::Impl {
     }
 
     void worker_loop(int tid) {
+#if Q4_RDNA23_USE_AVX512
+        const int spin_us = detect_spin_us();
+#else
+        const int spin_us = 200;
+#endif
         uint64_t seen = 0;
         for (;;) {
-            // Spin briefly (~200 us) before parking
+            // Spin briefly (default 1000 us on Zen 5 9800X3D build, 200 us stock; override via STRATA_RDNA23_SPIN_US) before parking
             const auto t0 = std::chrono::steady_clock::now();
             uint64_t cur = job_epoch.load(std::memory_order_acquire);
             while (cur == seen) {
                 if (stop) return;
-                for (int i = 0; i < 64; ++i) cpu_pause();
-                cur = job_epoch.load(std::memory_order_acquire);
+                for (int k = 0; k < 4; ++k) {
+                    for (int i = 0; i < 64; ++i) cpu_pause();
+                    cur = job_epoch.load(std::memory_order_acquire);
+                    if (cur != seen || stop) break;
+                }
                 if (cur != seen) break;
-                if (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= 200) {
+                if (stop) return;
+                if (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >= spin_us) {
                     workers_parked.fetch_add(1, std::memory_order_seq_cst);
                     std::unique_lock<std::mutex> lk(mu);
                     cv.wait(lk, [&] { return stop || job_epoch.load(std::memory_order_acquire) != seen; });
@@ -559,51 +581,59 @@ bool rdna23_cpu_moe_selftest(std::string& report) {
         for (int k = 0; k < top_k; ++k) ridx[t * top_k + k] = (t + k) % n_exp;
     }
 
-    std::vector<float> ye_ref(static_cast<size_t>(N) * top_k * D, 0.0f);
-    std::vector<float> ye_avx(static_cast<size_t>(N) * top_k * D, 0.0f);
-    for (int p = 0; p < N * top_k; ++p) {
-        const int t = p / top_k;
-        expert_forward(slabs[ridx[p]], D, I, xr.data() + static_cast<size_t>(t) * D, 0.0f, false, false,
-                       ye_ref.data() + static_cast<size_t>(p) * D, nullptr);
-    }
-
     Rdna23CpuMoePool pool;
     if (!pool.init(N, top_k, D, I, nullptr)) {
         report = "rdna23_cpu_moe_selftest: FAIL pool init";
         return false;
     }
-    std::vector<int> missed(N * top_k);
-    const int n_missed = pool.run_layer(slabs.data(), n_exp, ridx.data(), N, top_k, D, I, xr.data(), ye_avx.data(), missed.data());
+
+    size_t total_floats = 0;
+    const int test_ns[2] = {1, N};   // N=1 covers cur_nt==1 (row_dot_2rows_nt1); N=7 covers cur_nt==4 and 3 (row_dot_bt)
+    for (int cur_n : test_ns) {
+        std::vector<float> ye_ref(static_cast<size_t>(cur_n) * top_k * D, 0.0f);
+        std::vector<float> ye_avx(static_cast<size_t>(cur_n) * top_k * D, 0.0f);
+        for (int p = 0; p < cur_n * top_k; ++p) {
+            const int t = p / top_k;
+            expert_forward(slabs[ridx[p]], D, I, xr.data() + static_cast<size_t>(t) * D, 0.0f, false, false,
+                           ye_ref.data() + static_cast<size_t>(p) * D, nullptr);
+        }
+
+        std::vector<int> missed(cur_n * top_k);
+        const int n_missed = pool.run_layer(slabs.data(), n_exp, ridx.data(), cur_n, top_k, D, I, xr.data(), ye_avx.data(), missed.data());
+        if (n_missed != cur_n * top_k) {
+            pool.destroy();
+            report = "rdna23_cpu_moe_selftest: FAIL missed count mismatch (N=" + std::to_string(cur_n) + ")";
+            return false;
+        }
+
+        uint64_t diff_bits = 0;
+        size_t first_bad = 0;
+        uint32_t bad_ref = 0, bad_avx = 0;
+        for (size_t i = 0; i < ye_ref.size(); ++i) {
+            uint32_t u0 = 0, u1 = 0;
+            std::memcpy(&u0, &ye_ref[i], 4);
+            std::memcpy(&u1, &ye_avx[i], 4);
+            if (u0 != u1) {
+                if (diff_bits == 0) { first_bad = i; bad_ref = u0; bad_avx = u1; }
+                ++diff_bits;
+            }
+        }
+        if (diff_bits != 0) {
+            pool.destroy();
+            char buf[256];
+            std::snprintf(buf, sizeof(buf),
+                          "rdna23_cpu_moe_selftest: FAIL N=%d %llu bitwise mismatches (first at %zu: ref=0x%08x avx=0x%08x)",
+                          cur_n, static_cast<unsigned long long>(diff_bits), first_bad, bad_ref, bad_avx);
+            report = buf;
+            return false;
+        }
+        total_floats += ye_ref.size();
+    }
     pool.destroy();
 
-    if (n_missed != N * top_k) {
-        report = "rdna23_cpu_moe_selftest: FAIL missed count mismatch";
-        return false;
-    }
-
-    uint64_t diff_bits = 0;
-    size_t first_bad = 0;
-    uint32_t bad_ref = 0, bad_avx = 0;
-    for (size_t i = 0; i < ye_ref.size(); ++i) {
-        uint32_t u0 = 0, u1 = 0;
-        std::memcpy(&u0, &ye_ref[i], 4);
-        std::memcpy(&u1, &ye_avx[i], 4);
-        if (u0 != u1) {
-            if (diff_bits == 0) { first_bad = i; bad_ref = u0; bad_avx = u1; }
-            ++diff_bits;
-        }
-    }
-    if (diff_bits != 0) {
-        char buf[256];
-        std::snprintf(buf, sizeof(buf),
-                      "rdna23_cpu_moe_selftest: FAIL %llu bitwise mismatches (first at %zu: ref=0x%08x avx=0x%08x)",
-                      static_cast<unsigned long long>(diff_bits), first_bad, bad_ref, bad_avx);
-        report = buf;
-        return false;
-    }
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "rdna23_cpu_moe_selftest: PASS AVX-512 pool == scalar CPU expert, bit for bit, codes 1..8 (%zu floats, %d threads; the GPU is not part of this test)",
-                  ye_ref.size(), detect_default_threads());
+    std::snprintf(buf, sizeof(buf), "rdna23_cpu_moe_selftest: PASS AVX-512 pool == scalar CPU expert, bit for bit, codes 1..8, N=1 & N=%d (%zu floats, %d threads; the GPU is not part of this test)",
+                  N, total_floats, detect_default_threads());
     report = buf;
     return true;
 #else
