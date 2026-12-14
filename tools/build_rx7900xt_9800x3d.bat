@@ -60,8 +60,12 @@ cmake -G Ninja -S "%SRC%\engine\src\q4lite" -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=
 echo Building strata-q4-lite.exe ...
 cmake --build "%BUILD_DIR%" --target strata-q4-lite -j %NUMBER_OF_PROCESSORS% || exit /b 1
 
-echo Running AVX-512 CPU MoE bit-exact self-test ...
-"%BUILD_DIR%\strata-q4-lite.exe" --rdna23-selftest || exit /b 1
+if "%STRATA_SKIP_SELFTEST%"=="1" (
+  echo Skipping live --rdna23-selftest ^(STRATA_SKIP_SELFTEST=1^).
+) else (
+  echo Running AVX-512 CPU MoE bit-exact self-test ...
+  "%BUILD_DIR%\strata-q4-lite.exe" --rdna23-selftest || exit /b 1
+)
 
 echo.
 echo Done: %BUILD_DIR%\strata-q4-lite.exe
